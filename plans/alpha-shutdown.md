@@ -358,9 +358,26 @@ Follow the capnproto.org setup (`~/src/capnproto/doc/wrangler.jsonc` and
    - The cache is serving them (`cf-cache-status: HIT`).
    - **Range requests are not honored.** A range request returns 200 with
      the whole file, even on a cache hit. capnproto.org's release files
-     behave the same way, so its "the cache answers Range requests"
-     assumption is wrong too. The Worker would need to handle `Range`
-     itself. This is a follow-up for both sites.
+     behave the same way. The cache setup matches the documented pattern,
+     and the docs say Workers Caching answers `Range` itself:
+     https://developers.cloudflare.com/workers/cache/configuration/#range-requests
+     
+     I tested this on 2026-12-06 with temporary logging deployed to
+     production (since reverted) and a throwaway Worker on workers.dev
+     (since deleted):
+     - The client's `Range` reaches the uncached default entrypoint, and is
+       passed into `ctx.exports.ArchiveFiles.fetch()`.
+     - On a miss, the cache strips `Range` before invoking `ArchiveFiles`,
+       as documented. Then it returns the full 200 instead of a `206`.
+     - On a hit, it also returns the full 200.
+     - The custom `cf.cacheKey` makes no difference.
+     - The plain documented case fails the same way: a cached default
+       entrypoint on workers.dev returns the full 200 on both miss and hit.
+     
+     So the slicing the docs promise isn't happening at all. This is a
+     platform issue, not something in this config. The entrypoint split
+     stays as it is, because caching the default entrypoint would make
+     static asset requests billable.
 4. **Clean up.** After a quiet period:
    - Remove the old zone route for the Worker, if `wrangler deploy` leaves
      it in place.
