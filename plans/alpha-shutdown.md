@@ -292,6 +292,13 @@ Follow the capnproto.org setup (`~/src/capnproto/doc/wrangler.jsonc` and
    
    It ends with `rclone size`, which should show 151 objects totaling
    3.67 GB.
+
+   **Done on 2026-12-06.** The bucket was created in location ENAM.
+   - All 151 keys and sizes match the manifest (3,672,868,343 bytes).
+   - `rclone check` found 0 MD5 differences against the backup.
+   - The stored `Content-Type`s are correct.
+   
+   The log is in `~/backup/sandstorm-alpha/upload-old-website.log`.
 2. **Test against the real bucket before the cutover.** Temporarily add
    `"remote": true` to the R2 binding in `wrangler.jsonc` and run
    `npm run preview`. That serves the local build with the production bucket,
@@ -305,11 +312,55 @@ Follow the capnproto.org setup (`~/src/capnproto/doc/wrangler.jsonc` and
    - that `/fonts/*` sends `Access-Control-Allow-Origin: *`
    - that the dropped paths return 404
    - that a POST returns 405
+
+   **Done on 2026-12-06. Everything passed.**
+   - All 151 archived URLs returned 200 through the Worker (HEAD requests),
+     with the right `Content-Type`, the `Content-Length` of the backup copy,
+     and the one-year `immutable` `Cache-Control`.
+   - I downloaded 16 of them in full (the 12 images, a bundle and 3
+     test-suite packages), and the bytes match the backup.
+   - The pages, `/apps/`, the redirects, the fonts CORS header, the 404s
+     and the 405 all behaved as listed.
+   - `/news/images/` (the bare directory) returns 404, the same as
+     production does today.
+   
+   `wrangler.jsonc` is back to the committed version.
 3. **Cutover.** Run `npm run deploy`. This replaces the dashboard script
    with the same name, and through the custom domain it replaces the proxied
    A record for `sandstorm.io` that points at alpha. Right afterwards, check
    a Range request on a large `.spk` and the cache headers, which can only be
    tested in production.
+   **Deployed on 2026-12-06.** Two things didn't go as planned:
+   - **The custom domain didn't replace the A record.** The first
+     `npm run deploy` uploaded the Worker but failed to attach the custom
+     domain, because the apex still had its own A record pointing at alpha.
+     The new code was live through the old zone route in the meantime. I
+     deleted the A record (`107.178.223.140`, proxied) and ran
+     `npx wrangler triggers deploy`. The apex now has only the custom
+     domain's `AAAA 100::` record, plus the mail records (MX and SPF), which
+     were untouched.
+   - **That broke `www.sandstorm.io` for about 20 minutes.** `www`
+     (proxied) and `payments` (DNS-only) were CNAMEs to the apex, so they
+     lost their origin, and `www` returned 522. I fixed it the same day:
+     - `www` now redirects to the apex through a zone Redirect Rule (ruleset
+       `529f2d15b4094362a133a1c950a31413`, phase
+       `http_request_dynamic_redirect`). It's a 301 to
+       `https://sandstorm.io` plus the path, keeping the query string, and it
+       also catches plain HTTP. The proxied `www` CNAME stays as a
+       placeholder, because the rule runs before any origin is contacted.
+     - The `payments` record is deleted, since that host was obsolete.
+       `payments.sandstorm.io` now matches the DNS-only wildcard
+       `*.sandstorm.io` record, which points at alpha. That wildcard goes
+       with the rest of alpha's hostnames, outside this plan.
+   
+   Live checks after the deploy:
+   - All 151 archived files return 200 with the right type and length.
+   - The cache is serving them (`cf-cache-status: HIT`).
+   - **Range requests are not honored.** A range request returns 200 with
+     the whole file, even on a cache hit. capnproto.org's release files
+     behave the same way, so its "the cache answers Range requests"
+     assumption is wrong too. The Worker would need to handle `Range`
+     itself. This is a follow-up for both sites.
 4. **Clean up.** After a quiet period:
    - Remove the old zone route for the Worker, if `wrangler deploy` leaves
      it in place.
