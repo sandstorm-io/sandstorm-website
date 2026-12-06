@@ -1,4 +1,4 @@
-# Redirects carried over from the old nginx origin. /apps/ is handled in
+# Redirects carried over from the old origin server. /apps/ is handled in
 # worker/index.ts instead (see wrangler.jsonc).
 /docs        https://docs.sandstorm.io/  302
 /meteor-spk  https://github.com/sandstorm-io/meteor-spk  302

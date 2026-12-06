@@ -12,7 +12,7 @@
     "directory": "./_site",
     "binding": "ASSETS",
     // Serve foo.html at /foo and foo/index.html at /foo/, and redirect the
-    // .html URLs, as the old nginx origin and Cloudflare Pages both did.
+    // .html URLs, as the old origin server and Cloudflare Pages both did.
     "html_handling": "auto-trailing-slash",
     // /apps/ redirects to apps.sandstorm.io, but the old app list must stay
     // reachable at /apps/index.html. The asset layer would redirect that URL to

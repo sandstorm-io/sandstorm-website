@@ -39,12 +39,14 @@ Nothing in it gets deleted or changed. We choose what to upload with a list.
 
   Known bugs: the 405 branch says `new Respnose(...)` and throws. The KV log
   records every non-404 from the origin, including 500s.
-- **The `oldsite` KV log.** It has 9,365 paths. Almost all are scanner noise:
-  the origin always returns 500 for paths containing `%2F` or under `.git/`,
-  and other paths were probably logged during origin errors. The only real
-  content the origin still serves is the old `.spk` packages, some images from
-  the 2014 Indiegogo campaign, the CLA, and a few redirects from the nginx
-  config.
+- **The `oldsite` KV log.** It has 9,365 paths. Almost all are scanner noise.
+  The origin's static-file Worker (`static.js`, see below) returns a 500
+  "Internal Server Error" whenever its disk service fails with anything other
+  than a 404. That happens every time for paths containing `%2F` and paths
+  under `.git/`. Other paths were probably logged during origin errors. The
+  only real content the origin still serves is the old `.spk` packages, some
+  images from the 2014 Indiegogo campaign, the CLA, and a few redirects from
+  its `alpha.js`.
 
 ## What to keep from the origin
 
@@ -97,51 +99,105 @@ includes:
 - `apps/ethercalc-201412050.spk.asc` and
   `apps/jparyani/test_inline_powerbox.html`.
 
-## What alpha's nginx config does for sandstorm.io
+## What alpha's web server does for sandstorm.io
 
-A copy of `/etc/nginx` from alpha (host `alpha2`) is in
-`~/backup/sandstorm-alpha/nginx/`, both as `etc-nginx.tar.gz` and unpacked.
-It was fetched on 2026-12-05 as a normal user, so `dash.crt`, which only root
-can read, is missing. The rules for the apex are in the
-`server_name sandstorm.io` blocks of `nginx/sites-available/default`.
+Since July 2022, alpha (host `alpha2`) has served HTTP with `cfwrkr`, a
+pre-release build of workerd. It runs as the systemd service
+`cfwrkr.service`, with `/etc/cfwrkr/config.capnp`. A copy of `/etc/cfwrkr` and
+the `cfwrkr.service` and `cfwrkr.socket` units is in
+`~/backup/sandstorm-alpha/cfwrkr/`, both as `alpha-cfwrkr-config.tar.gz` and
+unpacked. It was fetched on 2026-12-06 and checked against the server's
+checksums. The files are:
+
+- `config.capnp`: the services. The `main` Worker gets a service binding
+  for each static host. Each host is a copy of `static.js` with its own disk
+  directory under `/var/www/` and its own options. sandstorm.io uses
+  `hideHtmlExtension`.
+- `alpha.js`: the `main` Worker. It handles:
+  - HTTPS redirects
+  - redirects for single URLs and whole hosts
+  - headers
+  - routing to the static hosts
+  
+  Anything else is proxied to Sandstorm on `localhost:8080`.
+- `static.js`: serves files from disk.
+- `sserve-conf.capnp`: the config schema.
+
+The nginx config in `~/backup/sandstorm-alpha/nginx/`, fetched on
+2026-12-05, is older and hasn't been used since cfwrkr replaced nginx. Its
+sandstorm.io rules are the same as `alpha.js`, except for the small
+differences noted below.
 
 ### Redirects
 
-| nginx rule | Target | Decision |
-|---|---|---|
-| `location = /apps/` | `https://apps.sandstorm.io/?$args` | Keep. The query string is passed along. See Design. |
-| `location = /docs` | `https://docs.sandstorm.io/` | Keep |
-| `location = /meteor-spk` | `https://github.com/sandstorm-io/meteor-spk` | Keep |
-| `location = /slides` | `https://docs.google.com/presentation/d/111cbbiLW0EQ5ZRW0CJkdnBcBbCgPpjiTQULNja-9FLM/edit?usp=sharing` | Keep |
-| `location /demo` (a prefix match) | `https://demo.sandstorm.io/demo` | Drop. The demo is going away. |
-| `location = /vote` | `https://alpha.sandstorm.io/grain/yjNpfjNjCHS9rqM34MGnbs` | Drop |
-| `location = /get-feature-key` | `https://work.sandstorm.io/` | Drop |
-| `location /install/` | `/install` | No rule needed. The asset layer already turns `/install/` into `/install`, as Pages does today. |
+These are the `sandstorm.io/...` entries in `alpha.js`'s
+`EXACT_URL_REDIRECTS`. They are all exact matches, and all 302s that keep the
+query string.
 
-All of these are 302s. The kept ones become 302s in `_redirects`, except
-`/apps/`.
+| Path | Target | Decision |
+|---|---|---|
+| `/apps/` | `https://apps.sandstorm.io/?$args` | Keep, without the literal `?$args`. That string is a leftover from the nginx config: alpha would send `/apps/?q=x` to `https://apps.sandstorm.io/?$args?q=x`. Requests never reached it, because the dashboard Worker answers `/apps/` first and keeps the query string properly. The new Worker does the same. |
+| `/docs` | `https://docs.sandstorm.io/` | Keep |
+| `/meteor-spk` | `https://github.com/sandstorm-io/meteor-spk` | Keep |
+| `/slides` | `https://docs.google.com/presentation/d/111cbbiLW0EQ5ZRW0CJkdnBcBbCgPpjiTQULNja-9FLM/edit?usp=sharing` | Keep |
+| `/demo` | `https://demo.sandstorm.io/demo` | Drop. The demo is going away. In nginx this was a prefix match. |
+| `/vote` | `https://alpha.sandstorm.io/grain/yjNpfjNjCHS9rqM34MGnbs` | Drop |
+| `/get-feature-key` | `https://work.sandstorm.io/` | Drop |
+| `/install/` | `https://sandstorm.io/install` | No rule needed. The asset layer already turns `/install/` into `/install`, as Pages does today. |
+
+In `_redirects`, the kept ones are 302s, except `/apps/`, which the Worker
+handles.
 
 ### Other behavior
 
-- **URL handling.** nginx served `foo.html` at `/foo`, redirected `*.html` to
-  the extensionless URL (301), and served `index.html` for directories. The
-  asset layer's `auto-trailing-slash` does the same.
-- **Fonts CORS.** `/fonts/` sends `Access-Control-Allow-Origin: *`. Other
-  sites still depend on it:
+- **URL handling.** `static.js` behaves the same as the asset layer's
+  `auto-trailing-slash`:
+  - it serves `foo.html` at `/foo` and `index.html` for directories
+  - it redirects `*.html` and `*/index.html` to the shorter URL
+  - it redirects a directory without its trailing slash
+  
+  Its redirects are 302s. The asset layer uses 307s, which are also
+  temporary.
+- **Content types.** `static.js` picks them by extension, using the same
+  types that `tools/upload-archive.sh` stores in R2:
+  - `.spk` isn't in its table, so it falls back to `application/octet-stream`
+  - `.xz`: `application/x-xz`
+  - `.png`: `image/png`
+  - `.jpg`: `image/jpeg`
+- **Non-GET requests.** `static.js` returns 501, but those requests never
+  reach it: the dashboard Worker handles them first, and the `Respnose` typo
+  makes it throw. The new Worker returns a proper 405.
+- **Fonts CORS.** `alpha.js` adds `Access-Control-Allow-Origin: *` to
+  `/fonts/`. Other sites still depend on it:
   - the CSS for `apps.sandstorm.io`
   - the Sandstorm docs theme (`docs/sandstorm_readthedocs_modified_theme/base.html`
     in sandstorm-io/sandstorm)
   
   Pages currently sends this header on every response. Workers Assets
   doesn't send it by default, so add a `_headers` rule for `/fonts/*`.
-- **`.spk` over plain HTTP.** nginx served `.spk` files over HTTP instead of
-  redirecting, because Sandstorm checks package hashes after downloading.
-  This no longer matters: Cloudflare already redirects
+- **`.spk` over plain HTTP.** `alpha.js` serves `.spk` files over HTTP
+  instead of redirecting, because Sandstorm checks package hashes after
+  downloading. This no longer matters: Cloudflare already redirects
   `http://sandstorm.io/...` to HTTPS before the request reaches the origin,
   and the Sandstorm tests that use `http://` URLs follow the redirect. Don't
   recreate it.
-- **Caching headers** (`expires 1h` and HSTS on pages). Pages doesn't send
-  these today, so nothing changes. Leave them out.
+- **Cache and HSTS headers.** `alpha.js` adds both to everything it serves:
+  - `Cache-Control: public, max-age=31536000` for `.spk` and archive
+    files, and `max-age=3600` for everything else
+  - `Strict-Transport-Security: max-age=31536000`
+  
+  The pages come from Pages today, which sends neither. That stays the same.
+  For the archived files, the new Worker sends one year plus `immutable`.
+  Since the archive is frozen, that also fits the Indiegogo images, which
+  alpha cached for only an hour.
+- **Links from other hosts land here.** `alpha.js` redirects
+  `blog.sandstorm.io/<path>` to `sandstorm.io/news<path>`, and blog images
+  to `sandstorm.io/news/images<path>`. Whoever moves `blog.` relies on those
+  paths here: `/news/...`, `/news/images/...` (98 files in the build) and
+  `/feed.xml`. They're all in the Jekyll build, so this plan doesn't change
+  anything for them. One of its redirects already lands on nothing:
+  `payments.sandstorm.io` goes to `sandstorm.io/preorder.html`, which no
+  longer exists.
 
 ## Design
 
@@ -218,7 +274,7 @@ Follow the capnproto.org setup (`~/src/capnproto/doc/wrangler.jsonc` and
   answer them.
   
   One difference from before: the asset layer's `.html` and trailing-slash
-  redirects are 307s. nginx used 301 and Pages uses 308.
+  redirects are 307s. The origin used 302 and Pages uses 308.
 
 ### To do in production
 

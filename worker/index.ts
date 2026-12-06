@@ -71,8 +71,8 @@ export default {
 
     const url = new URL(request.url);
 
-    // The app list moved to apps.sandstorm.io. The query string goes along, as it did when
-    // nginx served this redirect.
+    // The app list moved to apps.sandstorm.io. The query string goes along, as it did in the
+    // Worker this one replaces.
     if (url.pathname === '/apps/') {
       return Response.redirect('https://apps.sandstorm.io/' + url.search, 302);
     }
