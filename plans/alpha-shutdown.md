@@ -279,10 +279,19 @@ Follow the capnproto.org setup (`~/src/capnproto/doc/wrangler.jsonc` and
 ### To do in production
 
 1. **Bucket.** Run `npx wrangler r2 bucket create sandstorm-old-website`,
-   then `tools/upload-archive.sh --remote`. The script checks the whole
-   manifest against the backup before uploading anything. Rerunning it
-   overwrites keys, so it's safe to retry. Afterwards, check that the bucket
-   has 151 objects totaling 3.67 GB.
+   then `tools/upload-archive.sh --remote`.
+   - The script checks the whole manifest against the backup before
+     uploading anything.
+   - It uploads with rclone through the `r2:` remote, as
+     `~/backup/sandstorm-alpha/upload-app-index.sh` does.
+   - It's capped at 2 MiB/s (`BWLIMIT=...` to change), which takes about 30
+     minutes for the 3.67 GB.
+   - It makes one pass per file type (images, bundles, packages) and sets
+     `Content-Type` explicitly.
+   - Rerunning it skips files that are already uploaded.
+   
+   It ends with `rclone size`, which should show 151 objects totaling
+   3.67 GB.
 2. **Test against the real bucket before the cutover.** Temporarily add
    `"remote": true` to the R2 binding in `wrangler.jsonc` and run
    `npm run preview`. That serves the local build with the production bucket,
