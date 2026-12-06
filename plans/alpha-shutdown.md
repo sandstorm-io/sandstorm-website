@@ -380,8 +380,25 @@ Follow the capnproto.org setup (`~/src/capnproto/doc/wrangler.jsonc` and
      static asset requests billable.
 4. **Clean up.** After a quiet period:
    - Remove the old zone route for the Worker, if `wrangler deploy` leaves
-     it in place.
-   - Turn off the Pages project's GitHub integration, so that pushes to
-     `master` don't deploy a second copy. Then delete the Pages project.
-   - Delete the `oldsite` KV namespace.
-   - Remove `regenerate-site.sh`, which pushes to alpha.
+     it in place. **Still to check, in the dashboard.** Wrangler's logs show
+     that today's deploys only touched custom domains. Neither `cf` nor
+     wrangler can list zone Worker routes. The old dashboard Worker
+     received traffic through one, probably `sandstorm.io/*`. A leftover
+     route is harmless while it points at this same Worker, but it should
+     be removed. You'll find it under Workers & Pages → sandstorm-website →
+     Settings → Domains & Routes, or the sandstorm.io zone's Workers Routes.
+   - ~~Turn off the Pages project's GitHub integration, then delete the
+     Pages project.~~ **Done on 2026-12-06.** The project
+     `sandstorm-website` is deleted, along with its GitHub integration, and
+     `sandstorm-website.pages.dev` no longer resolves. Its last build, from
+     the push of `44a920b`, had failed, so nothing new was ever served from
+     it.
+   - ~~Delete the `oldsite` KV namespace.~~ **Done on 2026-12-06.** It
+     held 9,427 entries by then, because the old Worker kept logging until
+     the cutover. They were exported first to
+     `~/backup/sandstorm-alpha/oldsite-kv.json`, as path → Referer. The old
+     dashboard Worker's source is saved next to it as
+     `dashboard-worker-v2.js`.
+   - ~~Remove `regenerate-site.sh`, which pushes to alpha.~~ **Done on
+     2026-12-06.** Its `_pushsite`/`_published` entries in `.gitignore` and
+     the `Guardfile` are gone too.
