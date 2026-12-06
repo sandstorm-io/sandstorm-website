@@ -10,3 +10,6 @@ _published
 .sass-cache
 .bundle
 vendor
+node_modules/
+.wrangler/
+worker/worker-configuration.d.ts

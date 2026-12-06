@@ -1,0 +1,47 @@
+// The Worker that serves https://sandstorm.io: the Jekyll site built into
+// _site/ by `npm run build`, plus a frozen archive of files from the old origin
+// server (app packages and a few images), stored in R2.
+//
+// Deploys are manual, from a local build: `npm run deploy`.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "sandstorm-website",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./_site",
+    "binding": "ASSETS",
+    // Serve foo.html at /foo and foo/index.html at /foo/, and redirect the
+    // .html URLs, as the old nginx origin and Cloudflare Pages both did.
+    "html_handling": "auto-trailing-slash",
+    // /apps/ redirects to apps.sandstorm.io, but the old app list must stay
+    // reachable at /apps/index.html. The asset layer would redirect that URL to
+    // /apps/, so the Worker handles both (see worker/index.ts).
+    "run_worker_first": ["/apps/", "/apps/index.html"]
+  },
+  // Cloudflare's cache sits in front of the ArchiveFiles entrypoint
+  // (worker/index.ts), so an archived file is read from R2 once and then
+  // served from cache. The cache also answers Range requests itself, from the
+  // full file. Entries are kept across deploys, since the archive never
+  // changes.
+  //
+  // The default entrypoint is not cached: the cache would make every request
+  // for a static asset billable.
+  "cache": { "enabled": true, "cross_version_cache": true },
+  "exports": {
+    "default": { "type": "worker", "cache": { "enabled": false } },
+    "ArchiveFiles": { "type": "worker", "cache": { "enabled": true } }
+  },
+  // Filled by tools/upload-archive.sh from plans/alpha-r2-manifest.txt.
+  "r2_buckets": [
+    { "binding": "ARCHIVE", "bucket_name": "sandstorm-old-website" }
+  ],
+  // The Worker is the origin for sandstorm.io. A deploy replaces any DNS
+  // record that sandstorm.io already has, without asking.
+  "routes": [
+    { "pattern": "sandstorm.io", "custom_domain": true }
+  ],
+  // No second copy of the site on workers.dev.
+  "workers_dev": false,
+  "preview_urls": false
+}

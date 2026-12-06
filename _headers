@@ -1,0 +1,3 @@
+# apps.sandstorm.io and the Sandstorm docs theme load these fonts cross-origin.
+/fonts/*
+  Access-Control-Allow-Origin: *

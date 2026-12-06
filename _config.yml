@@ -12,6 +12,21 @@ exclude:
   - README.md
   - "*.sh"
   - vendor
+  - plans
+  - worker
+  - test
+  - tools
+  - node_modules
+  - package.json
+  - package-lock.json
+  - wrangler.jsonc
+  - tsconfig.json
+  - vitest.config.ts
+# Jekyll skips files that start with "_" unless listed here. These two are read
+# by Workers Static Assets (see wrangler.jsonc).
+include:
+  - _redirects
+  - _headers
 gems:
   - octopress-autoprefixer
   - jekyll-paginate

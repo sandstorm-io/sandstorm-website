@@ -1,0 +1,254 @@
+# Shutting down the alpha origin for sandstorm.io
+
+## Goal
+
+Stop depending on the old origin server (the GCE VM "alpha", 107.178.223.140)
+for sandstorm.io. When this is done:
+
+- The site is served by a Worker with static assets (Workers + Assets), not
+  Cloudflare Pages.
+- The few files worth keeping from the old origin are in an R2 bucket, and that
+  same Worker serves them.
+- Nothing on sandstorm.io needs the VM any more.
+
+This plan covers the apex `sandstorm.io` only. The other hostnames on alpha
+(`www.`, `blog.`, `apps.`, `docs.` and the rest) are being handled separately.
+
+Builds and deploys run locally (`jekyll build`, then `wrangler deploy`). There
+is no CI. The site almost never changes.
+
+The local backup at `~/backup/sandstorm-alpha/` is **read-only** for this work.
+Nothing in it gets deleted or changed. We choose what to upload with a list.
+
+## How it works today
+
+- **Pages project `sandstorm-website`.** It is connected to this repo on GitHub,
+  builds `master` with `jekyll build`, and serves `_site`. All of its settings
+  live in the dashboard. The repo has no Cloudflare config.
+- **Worker `sandstorm-website`** runs on sandstorm.io. It was written in the
+  dashboard in 2022 and last deployed 2024-10-07. For each GET or HEAD request:
+  1. `/apps/` redirects (302) to `https://apps.sandstorm.io/`.
+     `/apps/index.html` is rewritten to `/apps/`.
+  2. It fetches the path from `sandstorm-website.pages.dev`. If the result
+     isn't a 404, it returns it. Any `Location` header that points at
+     pages.dev is changed to sandstorm.io.
+  3. Otherwise it passes the request to the origin, alpha. If the origin
+     doesn't return 404, it returns that response, and it records the path
+     and Referer in the KV namespace `oldsite` the first time the path is seen.
+  4. If both return 404, it serves the Pages 404 page.
+
+  Known bugs: the 405 branch says `new Respnose(...)` and throws. The KV log
+  records every non-404 from the origin, including 500s.
+- **The `oldsite` KV log.** It has 9,365 paths. Almost all are scanner noise:
+  the origin always returns 500 for paths containing `%2F` or under `.git/`,
+  and other paths were probably logged during origin errors. The only real
+  content the origin still serves is the old `.spk` packages, some images from
+  the 2014 Indiegogo campaign, the CLA, and a few redirects from the nginx
+  config.
+
+## What to keep from the origin
+
+The backup at `~/backup/sandstorm-alpha/www/sandstorm.io` is a checkout of
+the `published` branch from June 2021, plus files that were copied in by hand
+and never committed. It has 954 files, not counting `.git`.
+
+**Upload these to R2.** The full list is
+[alpha-r2-manifest.txt](alpha-r2-manifest.txt): 151 files, 3.67 GB. The R2
+key for each file is its path relative to the backup directory.
+
+- **All 137 `.spk` packages under `apps/`.** We keep them as a historical
+  archive. Two groups matter more than the rest:
+  - The old app list at https://sandstorm.io/apps/index.html (which is in
+    this repo) links to 25 of them.
+  - The Sandstorm test suite downloads 11 of them, in `tests/` of
+    sandstorm-io/sandstorm:
+    - `ssjekyll5`, `ssjekyll6`, `ssjekyll7`, `ssjekyll8`
+    - `david/collections3`, `david/gitweb5`,
+      `david/sandstorm-powerbox-test-app4`, `david/sandstorm-test-python7`
+    - `jparyani/background-test-0`,
+      `jparyani/background-test-drop-wakelock-1`, `jparyani/roundcube-6`
+- **The two pre-release bundles:** `sandstorm-bundle-0.1-rc1.tar.xz` and
+  `sandstorm-bundle-0.1-rc2.tar.xz`.
+- **The 12 Indiegogo campaign images,** which the campaign page still embeds:
+  `kenton.jpg`, `jade.jpg`, `jparyani.jpg`, `luto.jpg`, `markm.jpg`,
+  `drenshaw.jpg`, `swetland.jpg`, `capnp-red-sm.png`, `trythedemo.png`, and
+  `fake-{facebook,g+,twitter}-follow.png`.
+
+**Don't upload anything else.** It stays only in the local backup. That
+includes:
+
+- The 526 files that are older copies of paths the current Jekyll build also
+  produces. The fallback never serves them.
+- `redesign/`, an abandoned redesign. It includes its own `_site/`,
+  `site.tar.xz` and Qt Creator project files.
+- `.git/`, `.gitignore` and `.well-known/keybase.txt`.
+- `cla/`. The CLA no longer applies.
+- The "next" homepage experiment: `index-next.html`, `style-next.css`,
+  `garply.jpg`, `jasvir.jpg` and `smiley.png`.
+- `ga-helper.js`.
+- Unused or bot-only images: `95p.png`, `draw-io-logo.svg`, `fakeembed.jpg`,
+  `meteor-spk-video-preview.png`, `sandcat-oauth-logo{,2}.png`,
+  `images/twitter{,-lbg}.svg`, `example-tweet.png`, `github-ribbon.png`,
+  `gitlab-diaspora.png`, `gitlab.png`, `gitlab-small.png`, `gitweb.png`,
+  `gitweb-small.png`, `mobile{1,2}.png`, `audreyt.jpg`, `wagner.jpg`,
+  `sandcat{1,2,3}.png` and `sandcat-story-part1.{png,svg}`.
+- `apps/{groovebasin,wordpress1,wordpress2}-big.png`. The apps page uses the
+  copies in this repo instead.
+- `apps/ethercalc-201412050.spk.asc` and
+  `apps/jparyani/test_inline_powerbox.html`.
+
+## What alpha's nginx config does for sandstorm.io
+
+A copy of `/etc/nginx` from alpha (host `alpha2`) is in
+`~/backup/sandstorm-alpha/nginx/`, both as `etc-nginx.tar.gz` and unpacked.
+It was fetched on 2026-12-05 as a normal user, so `dash.crt`, which only root
+can read, is missing. The rules for the apex are in the
+`server_name sandstorm.io` blocks of `nginx/sites-available/default`.
+
+### Redirects
+
+| nginx rule | Target | Decision |
+|---|---|---|
+| `location = /apps/` | `https://apps.sandstorm.io/?$args` | Keep. The query string is passed along. See Design. |
+| `location = /docs` | `https://docs.sandstorm.io/` | Keep |
+| `location = /meteor-spk` | `https://github.com/sandstorm-io/meteor-spk` | Keep |
+| `location = /slides` | `https://docs.google.com/presentation/d/111cbbiLW0EQ5ZRW0CJkdnBcBbCgPpjiTQULNja-9FLM/edit?usp=sharing` | Keep |
+| `location /demo` (a prefix match) | `https://demo.sandstorm.io/demo` | Drop. The demo is going away. |
+| `location = /vote` | `https://alpha.sandstorm.io/grain/yjNpfjNjCHS9rqM34MGnbs` | Drop |
+| `location = /get-feature-key` | `https://work.sandstorm.io/` | Drop |
+| `location /install/` | `/install` | No rule needed. The asset layer already turns `/install/` into `/install`, as Pages does today. |
+
+All of these are 302s. The kept ones become 302s in `_redirects`, except
+`/apps/`.
+
+### Other behavior
+
+- **URL handling.** nginx served `foo.html` at `/foo`, redirected `*.html` to
+  the extensionless URL (301), and served `index.html` for directories. The
+  asset layer's `auto-trailing-slash` does the same.
+- **Fonts CORS.** `/fonts/` sends `Access-Control-Allow-Origin: *`. Other
+  sites still depend on it:
+  - the CSS for `apps.sandstorm.io`
+  - the Sandstorm docs theme (`docs/sandstorm_readthedocs_modified_theme/base.html`
+    in sandstorm-io/sandstorm)
+  
+  Pages currently sends this header on every response. Workers Assets
+  doesn't send it by default, so add a `_headers` rule for `/fonts/*`.
+- **`.spk` over plain HTTP.** nginx served `.spk` files over HTTP instead of
+  redirecting, because Sandstorm checks package hashes after downloading.
+  This no longer matters: Cloudflare already redirects
+  `http://sandstorm.io/...` to HTTPS before the request reaches the origin,
+  and the Sandstorm tests that use `http://` URLs follow the redirect. Don't
+  recreate it.
+- **Caching headers** (`expires 1h` and HSTS on pages). Pages doesn't send
+  these today, so nothing changes. Leave them out.
+
+## Design
+
+Follow the capnproto.org setup (`~/src/capnproto/doc/wrangler.jsonc` and
+`worker/index.ts`).
+
+- **`wrangler.jsonc` in this repo.** It sets:
+  - Worker name `sandstorm-website`. This replaces the dashboard script.
+  - Assets from `_site`, with `html_handling: "auto-trailing-slash"`, the
+    behavior Pages has now.
+  - An R2 binding `ARCHIVE` to the new bucket `sandstorm-old-website`.
+  - A custom domain on `sandstorm.io`, with `workers_dev` and preview URLs
+    turned off.
+- **Redirects** go in a `_redirects` file and headers in a `_headers` file.
+  Jekyll skips files whose names start with `_`, so add both to an
+  `include:` list in `_config.yml`, which has none today. Without that they
+  won't be copied into `_site`. The one exception is `/apps/`.
+- **`/apps/` and `/apps/index.html`.** If `/apps/` were a `_redirects` entry,
+  `auto-trailing-slash` would redirect `/apps/index.html` to `/apps/`, and
+  `/apps/` would then send it to apps.sandstorm.io. The old apps page would
+  become unreachable. Instead:
+  - List both paths in `run_worker_first`.
+  - The Worker redirects `/apps/` to apps.sandstorm.io itself, keeping the
+    query string.
+  - The Worker answers `/apps/index.html` with `env.ASSETS.fetch` of `/apps/`.
+  
+  This matches what the old Worker does. Local testing confirmed that
+  `ASSETS.fetch` of `/apps/` returns `apps/index.html`.
+- **The fallback.** Requests that don't match an asset reach the Worker. It
+  takes the decoded path minus the leading `/`, looks it up in R2, and
+  otherwise serves `404.html` with status 404. It never forwards a request to
+  an origin. It only looks up keys shaped like the manifest's entries:
+  - `apps/*.spk` and `apps/<user>/*.spk`
+  - `sandstorm-bundle-*.tar.xz`
+  - `*.jpg` and `*.png` at the root
+  
+  That keeps scanner traffic from turning into R2 reads.
+- **Caching.** As in capnproto, R2 reads go through a separate entrypoint with
+  Cloudflare's cache turned on. It uses `cross_version_cache`, a cache key of
+  `/` plus the R2 key, and `Cache-Control: public, max-age=31536000,
+  immutable`. Everything in the bucket is frozen. The cache also answers
+  Range requests, which matters for `.spk` files as large as 164 MB.
+- **Content types** are stored as R2 HTTP metadata when uploading:
+  - `.spk`: `application/octet-stream`
+  - `.tar.xz`: `application/x-xz`
+  - images: by file extension
+- **Only GET and HEAD** are allowed. Anything else gets a 405 with an `Allow`
+  header.
+
+## Steps
+
+### Done locally (2026-12-05), not yet committed
+
+- **Build.** Pages did the build until now. The 2020 gem lockfile wouldn't
+  install on Ruby 3.3, so I made these changes:
+  - `Gemfile`: Jekyll is now `~> 3.10` (resolved to 3.10.0), and I added
+    `kramdown-parser-gfm`, which Jekyll 3.9+ needs.
+  - `Gemfile.lock`: regenerated, and now bundled with Bundler 2.6.7.
+  
+  `bundle exec jekyll build` output is byte-for-byte identical to the
+  January 2024 build, apart from `_redirects` and `_headers`.
+  `_config.yml` now has an `include:` list for those two files, and its
+  `exclude:` list now also covers the Worker project files and `plans/`.
+- **Worker.** These files are written:
+  - `wrangler.jsonc`, `worker/index.ts`, `_redirects` and `_headers`
+  - `package.json` (`npm run build`, `test`, `typecheck`, `preview`,
+    `deploy`)
+  - `tools/upload-archive.sh`, which takes `--local` or `--remote`
+  - tests in `test/worker.test.ts`
+- **Testing.** `npm test` passes all 19 tests, and `npm run typecheck` is
+  clean. I also ran `wrangler dev` against the real `_site` with six
+  manifest files loaded into the local R2 simulation. Every item in the
+  test list below passed except Range requests: locally there's no cache to
+  answer them.
+  
+  One difference from before: the asset layer's `.html` and trailing-slash
+  redirects are 307s. nginx used 301 and Pages uses 308.
+
+### To do in production
+
+1. **Bucket.** Run `npx wrangler r2 bucket create sandstorm-old-website`,
+   then `tools/upload-archive.sh --remote`. The script checks the whole
+   manifest against the backup before uploading anything. Rerunning it
+   overwrites keys, so it's safe to retry. Afterwards, check that the bucket
+   has 151 objects totaling 3.67 GB.
+2. **Test against the real bucket before the cutover.** Temporarily add
+   `"remote": true` to the R2 binding in `wrangler.jsonc` and run
+   `npm run preview`. That serves the local build with the production bucket,
+   without deploying anything. Check:
+   - a few current pages, including extensionless URLs like
+     `/news/2014-08-05-ethercalc`
+   - `/apps/index.html` (it should show the old apps page)
+   - `/apps/` (it should redirect)
+   - every package and image in the manifest
+   - each kept redirect, and that `/apps/?q=x` keeps its query string
+   - that `/fonts/*` sends `Access-Control-Allow-Origin: *`
+   - that the dropped paths return 404
+   - that a POST returns 405
+3. **Cutover.** Run `npm run deploy`. This replaces the dashboard script
+   with the same name, and through the custom domain it replaces the proxied
+   A record for `sandstorm.io` that points at alpha. Right afterwards, check
+   a Range request on a large `.spk` and the cache headers, which can only be
+   tested in production.
+4. **Clean up.** After a quiet period:
+   - Remove the old zone route for the Worker, if `wrangler deploy` leaves
+     it in place.
+   - Turn off the Pages project's GitHub integration, so that pushes to
+     `master` don't deploy a second copy. Then delete the Pages project.
+   - Delete the `oldsite` KV namespace.
+   - Remove `regenerate-site.sh`, which pushes to alpha.
