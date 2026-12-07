@@ -58,6 +58,8 @@ export class ArchiveFiles extends WorkerEntrypoint<Env> {
     headers.set('Last-Modified', object.uploaded.toUTCString());
     headers.set('Cache-Control', 'public, max-age=31536000, immutable');
     headers.set('Content-Length', String(object.size));
+    // The cache only answers Range requests for responses that advertise byte ranges.
+    headers.set('Accept-Ranges', 'bytes');
 
     return new Response('body' in object ? (object as R2ObjectBody).body : null, { headers });
   }

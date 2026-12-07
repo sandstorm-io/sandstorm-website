@@ -239,7 +239,9 @@ Follow the capnproto.org setup (`~/src/capnproto/doc/wrangler.jsonc` and
   Cloudflare's cache turned on. It uses `cross_version_cache`, a cache key of
   `/` plus the R2 key, and `Cache-Control: public, max-age=31536000,
   immutable`. Everything in the bucket is frozen. The cache also answers
-  Range requests, which matters for `.spk` files as large as 164 MB.
+  Range requests, which matters for `.spk` files as large as 164 MB. It only
+  does that for responses with `Accept-Ranges: bytes`, so `ArchiveFiles`
+  sends that header.
 - **Content types** are stored as R2 HTTP metadata when uploading:
   - `.spk`: `application/octet-stream`
   - `.tar.xz`: `application/x-xz`
@@ -356,28 +358,27 @@ Follow the capnproto.org setup (`~/src/capnproto/doc/wrangler.jsonc` and
    Live checks after the deploy:
    - All 151 archived files return 200 with the right type and length.
    - The cache is serving them (`cf-cache-status: HIT`).
-   - **Range requests are not honored.** A range request returns 200 with
-     the whole file, even on a cache hit. capnproto.org's release files
-     behave the same way. The cache setup matches the documented pattern,
-     and the docs say Workers Caching answers `Range` itself:
-     https://developers.cloudflare.com/workers/cache/configuration/#range-requests
-     
-     I tested this on 2026-12-06 with temporary logging deployed to
-     production (since reverted) and a throwaway Worker on workers.dev
-     (since deleted):
-     - The client's `Range` reaches the uncached default entrypoint, and is
-       passed into `ctx.exports.ArchiveFiles.fetch()`.
-     - On a miss, the cache strips `Range` before invoking `ArchiveFiles`,
-       as documented. Then it returns the full 200 instead of a `206`.
-     - On a hit, it also returns the full 200.
-     - The custom `cf.cacheKey` makes no difference.
-     - The plain documented case fails the same way: a cached default
-       entrypoint on workers.dev returns the full 200 on both miss and hit.
-     
-     So the slicing the docs promise isn't happening at all. This is a
-     platform issue, not something in this config. The entrypoint split
-     stays as it is, because caching the default entrypoint would make
-     static asset requests billable.
+   - **Range requests were not honored at first.** A range request returned
+     200 with the whole file, on a miss and on a hit. A cached default
+     entrypoint on a throwaway workers.dev Worker did the same. Temporary
+     logging showed that the client's `Range` reaches the default entrypoint,
+     and that on a miss the cache strips it before invoking `ArchiveFiles`.
+
+     **Fixed on 2026-12-07.** The cache only slices responses that advertise
+     `Accept-Ranges: bytes`, and `ArchiveFiles` didn't send it. It does now.
+     The cache still answers the ranges itself. Entries cached before the fix
+     lacked the header, so I purged the `ArchiveFiles` cache once. Zone purges
+     don't reach Workers Caching, so this used a temporary deploy that called
+     `ctx.cache.purge({ purgeEverything: true })` from that entrypoint, then
+     redeployed without it. Checked in production afterwards:
+     - A range is a `206` with the right `Content-Range`, on a `MISS` and on
+       a `HIT`.
+     - The bytes match the backup for leading, middle, suffix (`-50`) and
+       open-ended ranges.
+     - An unsatisfiable range is a `416`.
+     - A full GET is still a 200 and matches the backup.
+
+     capnproto.org's `ArchiveFiles` probably needs the same header.
 4. **Clean up.** After a quiet period:
    - Remove the old zone route for the Worker, if `wrangler deploy` leaves
      it in place. **Still to check, in the dashboard.** Wrangler's logs show
